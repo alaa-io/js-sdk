@@ -420,7 +420,14 @@ declare class SettingsService extends BaseService {
 type UnsubscribeFunc = () => Promise<void>;
 declare class RealtimeService extends BaseService {
     clientId: string;
+    /**
+     * Optional factory used to create the SSE connection instead of the
+     * global `EventSource` (eg. `react-native-sse` in React Native/Expo,
+     * or the `eventsource` package in Node).
+     */
+    eventSourceFactory?: (url: string) => EventSource;
     private eventSource;
+    private paused;
     private subscriptions;
     private lastSentSubscriptions;
     private connectTimeoutId;
@@ -449,6 +456,23 @@ declare class RealtimeService extends BaseService {
      * subscribe to the `PB_CONNECT` event.
      */
     onDisconnect?: (activeSubscriptions: Array<string>) => void;
+    /**
+     * Returns whether the realtime connection was explicitly paused with `pause()`.
+     */
+    get isPaused(): boolean;
+    /**
+     * Closes the SSE connection but keeps all registered subscriptions.
+     *
+     * While paused, no connection is (re)established and new subscriptions
+     * are only registered locally. Call `resume()` to reconnect and
+     * resubmit them (eg. when a mobile app returns to the foreground).
+     */
+    pause(): void;
+    /**
+     * Reverts `pause()`: reconnects (if there are active subscriptions)
+     * and resubmits all kept subscriptions.
+     */
+    resume(): Promise<void>;
     /**
      * Register the subscription listener.
      *
@@ -1343,6 +1367,18 @@ declare class Client {
      */
     lang: string;
     /**
+     * The Kirabase wire protocol version this client speaks.
+     * It is sent with every request as `Kirabase-Protocol` header.
+     */
+    readonly protocol: number;
+    /**
+     * The wire protocol version reported by the server (`Kirabase-Protocol`
+     * response header or the `PB_CONNECT` payload).
+     *
+     * It is `undefined` until a server response carrying the version was received.
+     */
+    serverProtocol?: number;
+    /**
      * A replaceable instance of the local auth store service.
      */
     authStore: BaseAuthStore;
@@ -1472,6 +1508,13 @@ declare class Client {
      * @throws {ClientResponseError}
      */
     send<T = any>(path: string, options: SendOptions): Promise<T>;
+    /**
+     * Stores the server protocol version from a `Kirabase-Protocol` header
+     * or `PB_CONNECT` payload value. Invalid values are ignored.
+     *
+     * @param {unknown} value
+     */
+    readServerProtocol(value: unknown): void;
     /**
      * Shallow copy the provided object and takes care to initialize
      * any options required to preserve the backward compatability.

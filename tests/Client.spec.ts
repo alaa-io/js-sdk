@@ -816,3 +816,48 @@ describe("Client", function () {
         });
     });
 });
+
+describe("Client protocol header", function () {
+    const reply = (status: number, header: string | null, capture: (h: any) => void) =>
+        (async (_url: any, config: any) => {
+            capture(config.headers);
+            return {
+                url: "x",
+                status,
+                headers: new Headers(header ? { "Kirabase-Protocol": header } : {}),
+                json: async () => ({}),
+            } as Response;
+        }) as any;
+
+    test("Should send the Kirabase-Protocol header and read serverProtocol", async function () {
+        const client = new Client("test_base_url");
+        assert.isUndefined(client.serverProtocol);
+
+        let sent: any;
+        const capture = (h: any) => (sent = h);
+
+        await client.send("/a", { fetch: reply(200, null, capture) });
+        assert.equal(sent["Kirabase-Protocol"], "1");
+        assert.isUndefined(client.serverProtocol);
+
+        await client.send("/a", { fetch: reply(200, "1", capture) });
+        assert.equal(client.serverProtocol, 1);
+
+        // read from error responses too; invalid values are ignored
+        await client.send("/a", { fetch: reply(400, "2", capture) }).catch(() => {});
+        assert.equal(client.serverProtocol, 2);
+        await client.send("/a", { fetch: reply(200, "abc", capture) });
+        assert.equal(client.serverProtocol, 2);
+    });
+
+    test("Should not override an explicit Kirabase-Protocol header", async function () {
+        const client = new Client("test_base_url");
+        let sent: any;
+        await client.send("/a", {
+            headers: { "kirabase-protocol": "9" },
+            fetch: reply(200, null, (h) => (sent = h)),
+        });
+        assert.equal(sent["kirabase-protocol"], "9");
+        assert.isUndefined(sent["Kirabase-Protocol"]);
+    });
+});

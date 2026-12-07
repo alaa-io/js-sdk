@@ -29,6 +29,11 @@ if (!((RegExp as any).escape)) {
     }
 }
 
+/**
+ * The Kirabase wire protocol version spoken by this SDK.
+ */
+const KIRABASE_PROTOCOL = 1;
+
 export interface BeforeSendResult {
     [key: string]: any; // for backward compatibility
     url?: string;
@@ -121,6 +126,20 @@ export default class Client {
      * with the requests to the server as `Accept-Language` header.
      */
     lang: string;
+
+    /**
+     * The Kirabase wire protocol version this client speaks.
+     * It is sent with every request as `Kirabase-Protocol` header.
+     */
+    readonly protocol: number = KIRABASE_PROTOCOL;
+
+    /**
+     * The wire protocol version reported by the server (`Kirabase-Protocol`
+     * response header or the `PB_CONNECT` payload).
+     *
+     * It is `undefined` until a server response carrying the version was received.
+     */
+    serverProtocol?: number;
 
     /**
      * A replaceable instance of the local auth store service.
@@ -453,6 +472,8 @@ export default class Client {
             .then(async (response) => {
                 let data: any = {};
 
+                this.readServerProtocol(response.headers?.get?.("Kirabase-Protocol"));
+
                 try {
                     data = await response.json();
                 } catch (err: any) {
@@ -486,6 +507,22 @@ export default class Client {
                 // wrap to normalize all errors
                 throw new ClientResponseError(err);
             });
+    }
+
+    /**
+     * Stores the server protocol version from a `Kirabase-Protocol` header
+     * or `PB_CONNECT` payload value. Invalid values are ignored.
+     *
+     * @param {unknown} value
+     */
+    readServerProtocol(value: unknown): void {
+        if (value === null || value === undefined || value === "") {
+            return;
+        }
+        const n = Number(value);
+        if (Number.isInteger(n) && n > 0) {
+            this.serverProtocol = n;
+        }
     }
 
     /**
@@ -536,6 +573,13 @@ export default class Client {
         if (this.getHeader(options.headers, "Accept-Language") === null) {
             options.headers = Object.assign({}, options.headers, {
                 "Accept-Language": this.lang,
+            });
+        }
+
+        // add the protocol version header, if not explicitly set
+        if (this.getHeader(options.headers, "Kirabase-Protocol") === null) {
+            options.headers = Object.assign({}, options.headers, {
+                "Kirabase-Protocol": String(this.protocol),
             });
         }
 
