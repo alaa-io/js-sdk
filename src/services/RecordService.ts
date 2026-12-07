@@ -85,6 +85,11 @@ export interface OAuth2AuthConfig extends SendOptions {
     // optional callback that is triggered after the OAuth2 sign-in/sign-up url generation
     urlCallback?: OAuth2UrlCallback;
 
+    // optional app URL (eg. "myapp://auth") the server redirects the browser to
+    // after the flow completes, instead of the default "close this window" page
+    // (must match the server's oauth2AppRedirects allowlist)
+    appRedirect?: string;
+
     // optional query params to send with the PocketBase auth request (eg. fields, expand, etc.)
     query?: RecordOptions;
 }
@@ -576,6 +581,7 @@ export class RecordService<M = RecordModel> extends CrudService<M> {
 
         // initialize a one-off realtime service
         const realtime = new RealtimeService(this.client);
+        realtime.eventSourceFactory = this.client.realtime.eventSourceFactory;
 
         function cleanup() {
             eagerDefaultPopup?.close();
@@ -631,6 +637,11 @@ export class RecordService<M = RecordModel> extends CrudService<M> {
                     };
 
                     try {
+                        const subscribeOptions: SendOptions = {};
+                        if (config.appRedirect) {
+                            subscribeOptions.query = { redirect: config.appRedirect };
+                        }
+
                         await realtime.subscribe("@oauth2", async (e) => {
                             const oldState = realtime.clientId;
 
@@ -652,6 +663,7 @@ export class RecordService<M = RecordModel> extends CrudService<M> {
                                 delete options.scopes;
                                 delete options.createData;
                                 delete options.urlCallback;
+                                delete options.appRedirect;
 
                                 // reset the cancelController listener as it will be triggered by the next api call
                                 if (cancelController?.signal?.onabort) {
@@ -673,7 +685,7 @@ export class RecordService<M = RecordModel> extends CrudService<M> {
                             }
 
                             cleanup();
-                        });
+                        }, subscribeOptions);
 
                         const replacements: { [key: string]: any } = {
                             state: realtime.clientId,
