@@ -1,4 +1,5 @@
 import { ClientResponseError } from "@/ClientResponseError";
+import Client from "@/Client";
 import { BaseService } from "@/services/BaseService";
 import { SendOptions, normalizeUnknownQueryParams } from "@/tools/options";
 
@@ -36,6 +37,15 @@ export class RealtimeService extends BaseService {
     private pendingConnects: Array<promiseCallbacks> = [];
     private pendingSubmits: Array<promiseCallbacks> = [];
     private isProcessingPendingSubmits: boolean = false;
+    private connectionAuthKey: string = "";
+
+    constructor(client: Client) {
+        super(client);
+
+        // The server ties a realtime client to the identity that opened it,
+        // so a connection must not outlive an auth identity change.
+        client.authStore.onChange(() => this.handleAuthChange());
+    }
 
     /**
      * Returns whether the realtime connection has been established.
@@ -272,6 +282,44 @@ export class RealtimeService extends BaseService {
         await this.submitSubscriptions();
     }
 
+    // Identifies the auth identity (not the token string, so that token
+    // refreshes of the same user are not treated as a change).
+    private getAuthKey(): string {
+        const authStore = this.client.authStore;
+        if (!authStore.token || !authStore.record) {
+            return "";
+        }
+        const r = authStore.record;
+        return (r.collectionId || r.collectionName || "") + ":" + r.id;
+    }
+
+    private handleAuthChange(): void {
+        const key = this.getAuthKey();
+        if (key === this.connectionAuthKey) {
+            return;
+        }
+        this.connectionAuthKey = key;
+
+        // nothing to reconnect (a paused or not yet opened connection
+        // will pick the new auth on the next connect)
+        if (this.paused || !this.eventSource) {
+            return;
+        }
+
+        if (!this.hasSubscriptionListeners()) {
+            this.disconnect();
+            return;
+        }
+
+        // drop the old connection (this also cancels in-flight submits so that
+        // nothing is sent with the new auth) and open a new one that
+        // resubmits the current subscriptions
+        // (a deliberate reconnect, so onDisconnect is not triggered)
+        this.disconnect(true, true);
+        this.reconnectAttempts = 0;
+        this.connect().catch(() => {});
+    }
+
     private hasSubscriptionListeners(keyToCheck?: string): boolean {
         this.subscriptions = this.subscriptions || {};
 
@@ -465,6 +513,8 @@ export class RealtimeService extends BaseService {
 
         this.disconnect(true);
 
+        this.connectionAuthKey = this.getAuthKey();
+
         // wait up to 15s for connect
         clearTimeout(this.connectTimeoutId);
         this.connectTimeoutId = setTimeout(() => {
@@ -601,8 +651,8 @@ export class RealtimeService extends BaseService {
         }, timeout);
     }
 
-    private disconnect(fromReconnect = false): void {
-        if (this.clientId && this.onDisconnect) {
+    private disconnect(fromReconnect = false, silent = false): void {
+        if (!silent && this.clientId && this.onDisconnect) {
             this.onDisconnect(Object.keys(this.subscriptions));
         }
 

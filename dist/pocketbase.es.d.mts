@@ -439,6 +439,8 @@ declare class RealtimeService extends BaseService {
     private pendingConnects;
     private pendingSubmits;
     private isProcessingPendingSubmits;
+    private connectionAuthKey;
+    constructor(client: Client);
     /**
      * Returns whether the realtime connection has been established.
      */
@@ -516,6 +518,10 @@ declare class RealtimeService extends BaseService {
      * unsubscribe operation there are no active subscriptions left.
      */
     unsubscribeByTopicAndListener(topic: string, listener: EventListener): Promise<void>;
+    // Identifies the auth identity (not the token string, so that token
+    // refreshes of the same user are not treated as a change).
+    private getAuthKey;
+    private handleAuthChange;
     private hasSubscriptionListeners;
     private submitSubscriptions;
     private finalizePendingSubscriptions;
