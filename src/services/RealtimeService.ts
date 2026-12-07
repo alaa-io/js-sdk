@@ -14,7 +14,15 @@ export type UnsubscribeFunc = () => Promise<void>;
 export class RealtimeService extends BaseService {
     clientId: string = "";
 
+    /**
+     * Optional factory used to create the SSE connection instead of the
+     * global `EventSource` (eg. `react-native-sse` in React Native/Expo,
+     * or the `eventsource` package in Node).
+     */
+    eventSourceFactory?: (url: string) => EventSource;
+
     private eventSource: EventSource | null = null;
+    private paused: boolean = false;
     private subscriptions: Subscriptions = {};
     private lastSentSubscriptions: Array<string> = [];
     private connectTimeoutId: any;
@@ -49,6 +57,45 @@ export class RealtimeService extends BaseService {
      * subscribe to the `PB_CONNECT` event.
      */
     onDisconnect?: (activeSubscriptions: Array<string>) => void;
+
+    /**
+     * Returns whether the realtime connection was explicitly paused with `pause()`.
+     */
+    get isPaused(): boolean {
+        return this.paused;
+    }
+
+    /**
+     * Closes the SSE connection but keeps all registered subscriptions.
+     *
+     * While paused, no connection is (re)established and new subscriptions
+     * are only registered locally. Call `resume()` to reconnect and
+     * resubmit them (eg. when a mobile app returns to the foreground).
+     *
+     * Like any other disconnect, this triggers `onDisconnect` with the
+     * (kept) active subscription keys.
+     */
+    pause(): void {
+        if (this.paused) {
+            return;
+        }
+        this.paused = true;
+        this.disconnect();
+    }
+
+    /**
+     * Reverts `pause()`: reconnects (if there are active subscriptions)
+     * and resubmits all kept subscriptions.
+     */
+    async resume(): Promise<void> {
+        if (!this.paused) {
+            return;
+        }
+        this.paused = false;
+        if (this.hasSubscriptionListeners()) {
+            await this.connect();
+        }
+    }
 
     /**
      * Register the subscription listener.
@@ -98,7 +145,9 @@ export class RealtimeService extends BaseService {
         }
         this.subscriptions[key].push(listener);
 
-        if (!this.isConnected) {
+        if (this.paused) {
+            // only register the listener, it is submitted on resume()
+        } else if (!this.isConnected) {
             // initialize sse connection
             await this.connect();
         } else if (this.subscriptions[key].length === 1) {
@@ -329,8 +378,9 @@ export class RealtimeService extends BaseService {
     }
 
     private async sendSubscriptions(): Promise<void> {
-        // not initialized yet or connection closed
-        if (!this.clientId) {
+        // paused (subscriptions are submitted on resume) or not initialized yet
+        // or connection closed
+        if (this.paused || !this.clientId) {
             return;
         }
 
@@ -392,7 +442,7 @@ export class RealtimeService extends BaseService {
     }
 
     private async connect(): Promise<void> {
-        if (this.reconnectAttempts > 0) {
+        if (this.paused || this.reconnectAttempts > 0) {
             // immediately resolve the promise to avoid indefinitely
             // blocking the client during reconnection
             return;
@@ -408,6 +458,11 @@ export class RealtimeService extends BaseService {
     }
 
     private initConnect() {
+        // paused after the connect was queued
+        if (this.paused) {
+            return;
+        }
+
         this.disconnect(true);
 
         // wait up to 15s for connect
@@ -416,21 +471,43 @@ export class RealtimeService extends BaseService {
             this.connectErrorHandler(new Error("EventSource connect took too long."));
         }, this.maxConnectTimeout);
 
-        this.eventSource = new EventSource(this.client.buildURL("/api/realtime"));
+        const url = this.client.buildURL("/api/realtime");
+        const es = this.eventSourceFactory
+            ? this.eventSourceFactory(url)
+            : new EventSource(url);
+        this.eventSource = es;
 
-        this.eventSource.onerror = (_) => {
+        // handlers of a replaced/closed connection must not act on the current one
+        // (some EventSource implementations fire onerror after close())
+        const isStale = () => this.eventSource !== es;
+
+        es.onerror = (_) => {
+            if (isStale()) {
+                return;
+            }
             this.connectErrorHandler(
                 new Error("Failed to establish realtime connection."),
             );
         };
 
-        this.eventSource.addEventListener("PB_CONNECT", (e) => {
+        es.addEventListener("PB_CONNECT", (e) => {
+            if (isStale()) {
+                return;
+            }
             const msgEvent = e as MessageEvent;
             this.clientId = msgEvent?.lastEventId;
             this.lastSentSubscriptions = [];
 
+            try {
+                this.client.readServerProtocol(JSON.parse(msgEvent?.data)?.protocol);
+            } catch {}
+
             this.submitSubscriptions()
                 .then(async () => {
+                    if (isStale()) {
+                        return; // paused/reconnected while submitting
+                    }
+
                     // This is in case new topics were being added while
                     // the initial `submitSubscriptions()` was still pending
                     //
@@ -480,6 +557,9 @@ export class RealtimeService extends BaseService {
                     }
                 })
                 .catch((err) => {
+                    if (isStale() || err?.isAbort) {
+                        return; // superseded or aborted by pause()/disconnect()
+                    }
                     this.clientId = "";
                     this.lastSentSubscriptions = [];
                     this.connectErrorHandler(err);
@@ -514,6 +594,9 @@ export class RealtimeService extends BaseService {
             ];
         this.reconnectAttempts++;
         this.reconnectTimeoutId = setTimeout(() => {
+            if (this.paused) {
+                return;
+            }
             this.initConnect();
         }, timeout);
     }
@@ -527,7 +610,10 @@ export class RealtimeService extends BaseService {
         clearTimeout(this.reconnectTimeoutId);
         this.removeAllSubscriptionListeners();
         this.client.cancelRequest(this.getSubscriptionsCancelKey());
-        this.eventSource?.close();
+        if (this.eventSource) {
+            this.eventSource.onerror = null;
+            this.eventSource.close();
+        }
         this.eventSource = null;
         this.clientId = "";
         this.lastSentSubscriptions = [];
