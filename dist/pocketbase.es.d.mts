@@ -466,6 +466,9 @@ declare class RealtimeService extends BaseService {
      * While paused, no connection is (re)established and new subscriptions
      * are only registered locally. Call `resume()` to reconnect and
      * resubmit them (eg. when a mobile app returns to the foreground).
+     *
+     * Like any other disconnect, this triggers `onDisconnect` with the
+     * (kept) active subscription keys.
      */
     pause(): void;
     /**

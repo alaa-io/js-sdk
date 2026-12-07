@@ -71,6 +71,9 @@ export class RealtimeService extends BaseService {
      * While paused, no connection is (re)established and new subscriptions
      * are only registered locally. Call `resume()` to reconnect and
      * resubmit them (eg. when a mobile app returns to the foreground).
+     *
+     * Like any other disconnect, this triggers `onDisconnect` with the
+     * (kept) active subscription keys.
      */
     pause(): void {
         if (this.paused) {
@@ -375,8 +378,9 @@ export class RealtimeService extends BaseService {
     }
 
     private async sendSubscriptions(): Promise<void> {
-        // not initialized yet or connection closed
-        if (!this.clientId) {
+        // paused (subscriptions are submitted on resume) or not initialized yet
+        // or connection closed
+        if (this.paused || !this.clientId) {
             return;
         }
 
@@ -454,6 +458,11 @@ export class RealtimeService extends BaseService {
     }
 
     private initConnect() {
+        // paused after the connect was queued
+        if (this.paused) {
+            return;
+        }
+
         this.disconnect(true);
 
         // wait up to 15s for connect
@@ -463,17 +472,28 @@ export class RealtimeService extends BaseService {
         }, this.maxConnectTimeout);
 
         const url = this.client.buildURL("/api/realtime");
-        this.eventSource = this.eventSourceFactory
+        const es = this.eventSourceFactory
             ? this.eventSourceFactory(url)
             : new EventSource(url);
+        this.eventSource = es;
 
-        this.eventSource.onerror = (_) => {
+        // handlers of a replaced/closed connection must not act on the current one
+        // (some EventSource implementations fire onerror after close())
+        const isStale = () => this.eventSource !== es;
+
+        es.onerror = (_) => {
+            if (isStale()) {
+                return;
+            }
             this.connectErrorHandler(
                 new Error("Failed to establish realtime connection."),
             );
         };
 
-        this.eventSource.addEventListener("PB_CONNECT", (e) => {
+        es.addEventListener("PB_CONNECT", (e) => {
+            if (isStale()) {
+                return;
+            }
             const msgEvent = e as MessageEvent;
             this.clientId = msgEvent?.lastEventId;
             this.lastSentSubscriptions = [];
@@ -484,6 +504,10 @@ export class RealtimeService extends BaseService {
 
             this.submitSubscriptions()
                 .then(async () => {
+                    if (isStale()) {
+                        return; // paused/reconnected while submitting
+                    }
+
                     // This is in case new topics were being added while
                     // the initial `submitSubscriptions()` was still pending
                     //
@@ -533,6 +557,9 @@ export class RealtimeService extends BaseService {
                     }
                 })
                 .catch((err) => {
+                    if (isStale() || err?.isAbort) {
+                        return; // superseded or aborted by pause()/disconnect()
+                    }
                     this.clientId = "";
                     this.lastSentSubscriptions = [];
                     this.connectErrorHandler(err);
@@ -567,6 +594,9 @@ export class RealtimeService extends BaseService {
             ];
         this.reconnectAttempts++;
         this.reconnectTimeoutId = setTimeout(() => {
+            if (this.paused) {
+                return;
+            }
             this.initConnect();
         }, timeout);
     }
@@ -580,7 +610,10 @@ export class RealtimeService extends BaseService {
         clearTimeout(this.reconnectTimeoutId);
         this.removeAllSubscriptionListeners();
         this.client.cancelRequest(this.getSubscriptionsCancelKey());
-        this.eventSource?.close();
+        if (this.eventSource) {
+            this.eventSource.onerror = null;
+            this.eventSource.close();
+        }
         this.eventSource = null;
         this.clientId = "";
         this.lastSentSubscriptions = [];
